@@ -15,6 +15,7 @@
  *   codegraph status [path]      Show index status
  *   codegraph query <search>     Search for symbols
  *   codegraph files [options]    Show project file structure
+ *   codegraph view [path]        Explore the graph visually in a browser
  *   codegraph context <task>     Build context for a task
  *   codegraph callers <symbol>   Find what calls a function/method
  *   codegraph callees <symbol>   Find what a function/method calls
@@ -40,6 +41,7 @@ try {
 import { Command } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
+import { spawn } from 'child_process';
 import { getCodeGraphDir, isInitialized, unsafeIndexRootReason, findNearestCodeGraphRoot, planFrontload, hasStructuralKeyword, extractCodeTokens } from '../directory';
 import { extractProseCandidates } from '../search/identifier-segments';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
@@ -347,6 +349,36 @@ function error(message: string): void {
  */
 function info(message: string): void {
   console.log(chalk.blue(getGlyphs().info) + ' ' + message);
+}
+
+/**
+ * Open a URL in the platform's default browser.
+ *
+ * Hand-rolled rather than pulling in `open` — CodeGraph ships with no runtime
+ * dependency it doesn't need, and this is three lines of platform dispatch.
+ * Detached and fully ignored: a browser that logs to stdout would otherwise
+ * interleave with our own output, and a browser that outlives the terminal
+ * shouldn't hold the CLI's exit hostage.
+ */
+function openInBrowser(url: string): void {
+  const [command, args] =
+    process.platform === 'darwin'
+      ? ['open', [url]]
+      : process.platform === 'win32'
+        // start is a cmd builtin; the empty string is the window title that
+        // `start` would otherwise steal from a quoted URL.
+        ? ['cmd', ['/c', 'start', '', url]]
+        : ['xdg-open', [url]];
+
+  try {
+    const child = spawn(command as string, args as string[], { detached: true, stdio: 'ignore' });
+    // A missing xdg-open on a headless Linux box is normal, not an error — the
+    // URL is already printed, so failing silently is the right outcome.
+    child.on('error', () => { /* URL is on screen; nothing more to do */ });
+    child.unref();
+  } catch {
+    /* same reasoning */
+  }
 }
 
 /**
@@ -1697,6 +1729,120 @@ function printFileTree(
 
   renderNode(root, '', true, 0);
 }
+
+/**
+ * codegraph view — open the indexed graph in a browser (#1197).
+ *
+ * Serves a loopback-only page that renders the graph on a canvas: file
+ * bubbles first, symbols on click, callers/callees on click. The server holds
+ * the terminal until Ctrl+C, which is also what keeps the index open behind it.
+ */
+program
+  .command('view [path]')
+  .description('Explore the indexed graph visually in your browser')
+  .option('-p, --path <path>', 'Project path')
+  .option('--port <number>', 'Port to listen on (default: an available one)')
+  .option('--no-open', "Print the URL instead of launching a browser")
+  .action(async (pathArg: string | undefined, options: { path?: string; port?: string; open?: boolean }) => {
+    const projectPath = resolveProjectPath(pathArg ?? options.path);
+
+    if (!isInitialized(projectPath)) {
+      error(`CodeGraph not initialized in ${projectPath}`);
+      info('Run "codegraph init" first, then "codegraph index".');
+      process.exit(1);
+    }
+
+    let port = 0;
+    if (options.port !== undefined) {
+      port = parseInt(options.port, 10);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        error(`Invalid port: ${options.port}`);
+        process.exit(1);
+      }
+    }
+
+    const { default: CodeGraph } = await loadCodeGraph();
+    const cg = await CodeGraph.open(projectPath);
+
+    const stats = cg.getStats();
+    if (stats.nodeCount === 0) {
+      info('Nothing indexed yet — run "codegraph index" first.');
+      cg.destroy();
+      return;
+    }
+
+    const { startViewerServer } = await import('../graph/viewer-server');
+
+    let server;
+    try {
+      server = await startViewerServer({ view: cg.getGraphView(), port });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EADDRINUSE') {
+        error(`Port ${port} is already in use.`);
+        info('Omit --port to let CodeGraph pick a free one.');
+      } else {
+        error(`Could not start the viewer: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      cg.destroy();
+      process.exit(1);
+      return;
+    }
+
+    console.log('');
+    success(`Serving ${chalk.bold(path.basename(projectPath))} — ${stats.fileCount} files, ${stats.nodeCount} symbols`);
+    console.log(`  ${chalk.cyan(server.url)}`);
+    console.log(chalk.dim('\n  The link carries a one-time session key for this run — it is not reusable.'));
+    console.log(chalk.dim('  Press Ctrl+C to stop.\n'));
+
+    if (options.open !== false) {
+      openInBrowser(server.url);
+    }
+
+    // Hold the process open, and tear down cleanly on the interrupt the banner
+    // told the user to press.
+    let closing = false;
+    let orphanTimer: ReturnType<typeof setInterval> | null = null;
+    const shutdown = async (notice?: string) => {
+      if (closing) return;
+      closing = true;
+      if (orphanTimer) clearInterval(orphanTimer);
+      await server.close();
+      cg.destroy();
+      console.log(chalk.dim(notice ?? 'Viewer stopped.'));
+      process.exit(0);
+    };
+    process.on('SIGINT', () => { void shutdown(); });
+    process.on('SIGTERM', () => { void shutdown(); });
+
+    // Orphan guard. Ctrl+C signals the whole process group and stops everything
+    // cleanly, but a launcher that dies WITHOUT signalling us (a SIGKILL'd
+    // parent, a terminal torn down mid-startup) would leave this process
+    // serving repository source on loopback indefinitely, with nothing left to
+    // stop it. Same primitives and the same reasoning as the indexing commands
+    // (#1185) — this command is long-running too, so it needs the same guard.
+    const { supervisionLostReason, parsePpidPollMs, parseHostPpid } = await import('../mcp/ppid-watchdog');
+    const { isProcessAlive } = await import('../mcp/daemon-registry');
+    const { EARLY_PPID } = await import('../mcp/early-ppid');
+    const { HOST_PPID_ENV } = await import('../extraction/wasm-runtime-flags');
+
+    const pollMs = parsePpidPollMs(process.env.CODEGRAPH_PPID_POLL_MS);
+    if (pollMs > 0) {
+      const originalPpid = EARLY_PPID;
+      const hostPpid = parseHostPpid(process.env[HOST_PPID_ENV]);
+      orphanTimer = setInterval(() => {
+        const reason = supervisionLostReason({
+          originalPpid,
+          currentPpid: process.ppid,
+          hostPpid,
+          isAlive: isProcessAlive,
+        });
+        if (reason) void shutdown(`Parent process exited (${reason}); viewer stopped.`);
+      }, pollMs);
+      // Never let the guard itself be the reason the process stays alive.
+      orphanTimer.unref();
+    }
+  });
 
 /**
  * codegraph daemon — interactive manager for the background daemons. Arrow keys
