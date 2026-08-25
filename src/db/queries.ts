@@ -229,6 +229,8 @@ export class QueryBuilder {
 
   // Prepared statements (lazily initialized)
   private stmts: {
+    getFileGraphEdges?: SqliteStatement;
+    getSymbolCountsByFile?: SqliteStatement;
     insertNode?: SqliteStatement;
     updateNode?: SqliteStatement;
     deleteNode?: SqliteStatement;
@@ -2172,6 +2174,76 @@ export class QueryBuilder {
     }
     const rows = this.stmts.getAllFiles.all() as FileRow[];
     return rows.map(rowToFileRecord);
+  }
+
+  /**
+   * The whole graph projected down to FILE level: one row per
+   * (source file, target file, edge kind) with an occurrence count.
+   *
+   * This is the opening frame of `codegraph view` (#1197). Rendering every
+   * symbol at once is an unreadable hairball on any real repo, so the viewer
+   * starts at file granularity and expands symbols on demand.
+   *
+   * `contains` is excluded (it is the containment tree, not a dependency) and
+   * so are same-file edges — an edge inside one file says nothing about how
+   * files relate, and on a god-file repo those rows dominate the result.
+   *
+   * One grouped join over `edges` -> `nodes` twice, both sides hitting the
+   * nodes primary key. Callers cache the result: it is a whole-graph
+   * aggregate, not a per-interaction query.
+   */
+  getFileGraphEdges(): Array<{ sourceFile: string; targetFile: string; kind: EdgeKind; count: number }> {
+    if (!this.stmts.getFileGraphEdges) {
+      this.stmts.getFileGraphEdges = this.db.prepare(`
+        SELECT sn.file_path AS source_file,
+               tn.file_path AS target_file,
+               e.kind       AS kind,
+               COUNT(*)     AS cnt
+        FROM edges e
+        JOIN nodes sn ON sn.id = e.source
+        JOIN nodes tn ON tn.id = e.target
+        WHERE e.kind <> 'contains'
+          AND sn.file_path <> tn.file_path
+        GROUP BY source_file, target_file, e.kind
+        ORDER BY cnt DESC
+      `);
+    }
+    const rows = this.stmts.getFileGraphEdges.all() as Array<{
+      source_file: string;
+      target_file: string;
+      kind: string;
+      cnt: number;
+    }>;
+    return rows.map((r) => ({
+      sourceFile: r.source_file,
+      targetFile: r.target_file,
+      kind: r.kind as EdgeKind,
+      count: r.cnt,
+    }));
+  }
+
+  /**
+   * Symbols per file, counting only what a reader would call a symbol.
+   *
+   * `files.node_count` is NOT a substitute: it counts every extracted node,
+   * so parameters and import/export declarations swamp the real definitions
+   * and a file of many-argument functions looks bigger than a file of many
+   * classes. The viewer sizes file bubbles by this, so it has to mean
+   * something to a human.
+   */
+  getSymbolCountsByFile(): Map<string, number> {
+    if (!this.stmts.getSymbolCountsByFile) {
+      this.stmts.getSymbolCountsByFile = this.db.prepare(`
+        SELECT file_path, COUNT(*) AS cnt
+        FROM nodes
+        WHERE kind NOT IN ('file', 'import', 'export', 'parameter')
+        GROUP BY file_path
+      `);
+    }
+    const rows = this.stmts.getSymbolCountsByFile.all() as Array<{ file_path: string; cnt: number }>;
+    const out = new Map<string, number>();
+    for (const r of rows) out.set(r.file_path, r.cnt);
+    return out;
   }
 
   /**

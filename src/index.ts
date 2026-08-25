@@ -47,6 +47,7 @@ import {
   ResolutionResult,
 } from './resolution';
 import { GraphTraverser, GraphQueryManager } from './graph';
+import { GraphView } from './graph/viewer';
 import { ContextBuilder, createContextBuilder } from './context';
 import { Mutex, FileLock } from './utils';
 import { FileWatcher, WatchOptions, PendingFile, LockUnavailableError } from './sync';
@@ -94,6 +95,22 @@ export {
 export { Mutex, FileLock, processInBatches, debounce, throttle, MemoryMonitor } from './utils';
 export { FileWatcher, WatchOptions, PendingFile, LockUnavailableError } from './sync';
 export { MCPServer } from './mcp';
+export {
+  GraphView,
+  ViewFileNode,
+  ViewFileEdge,
+  ViewFileGraph,
+  ViewSymbolNode,
+  ViewSymbolEdge,
+  ViewSymbolGraph,
+  ViewNeighbor,
+  ViewNodeDetail,
+  ViewSearchResult,
+  ViewMeta,
+  ViewTier,
+  assignGroups,
+  assignTiers,
+} from './graph/viewer';
 
 /**
  * Options for initializing a new CodeGraph project
@@ -1604,6 +1621,19 @@ export class CodeGraph {
    */
   getFiles(): FileRecord[] {
     return this.queries.getAllFiles();
+  }
+
+  /**
+   * A read-only view of the graph shaped for visual exploration — the data
+   * layer behind `codegraph view` (#1197).
+   *
+   * Returns an assembler, not a dump: it exposes the file-level projection,
+   * one file's symbols, and a symbol's neighbors as separate bounded calls, so
+   * a viewer can disclose progressively instead of materializing the whole
+   * graph. Constructed here so the DB handle stays private.
+   */
+  getGraphView(): GraphView {
+    return new GraphView(this.queries, this.projectRoot);
   }
 
   /**

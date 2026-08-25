@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeGraph</title>
+<!--
+  The session token is delivered as metadata rather than an inline script:
+  the server sends `script-src 'self'`, so an inline <script> would be blocked.
+  app.js reads it here and replays it as a header on every fetch.
+-->
+<meta name="codegraph-token" content="__CODEGRAPH_TOKEN__">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='7' r='4' fill='%237dd3fc'/%3E%3Ccircle cx='7' cy='24' r='4' fill='%2386efac'/%3E%3Ccircle cx='25' cy='24' r='4' fill='%23fcd34d'/%3E%3Cpath d='M16 7 7 24M16 7l9 17M7 24h18' stroke='%23475569' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css?t=__CODEGRAPH_TOKEN__">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark"></span>
+    <span class="brand-name" id="project-name">codegraph</span>
+  </div>
+
+  <div class="search">
+    <input id="search-input" type="search" placeholder="Search symbols…" autocomplete="off" spellcheck="false">
+    <div class="search-results" id="search-results" hidden></div>
+  </div>
+
+  <div class="topbar-meta" id="topbar-meta"></div>
+</header>
+
+<main class="stage">
+  <aside class="panel panel-left">
+    <section class="panel-section">
+      <h2>Arrangement</h2>
+      <div class="segmented" id="layout-modes">
+        <button type="button" class="seg on" data-layout="groups">Groups</button>
+        <button type="button" class="seg" data-layout="layers">Front / Back</button>
+        <button type="button" class="seg" data-layout="free">Free</button>
+      </div>
+      <p class="seg-hint" id="layout-hint"></p>
+    </section>
+
+    <section class="panel-section">
+      <h2>Zoom</h2>
+      <div class="zoom-row">
+        <button type="button" class="zoom-step" id="zoom-out" aria-label="Zoom out">−</button>
+        <input type="range" id="zoom-slider" min="0" max="1000" value="500" aria-label="Zoom level">
+        <button type="button" class="zoom-step" id="zoom-in" aria-label="Zoom in">+</button>
+      </div>
+      <div class="zoom-value" id="zoom-value">100%</div>
+      <div class="btn-row">
+        <button type="button" class="btn" id="btn-fit">Fit all</button>
+        <button type="button" class="btn" id="btn-collapse">Collapse</button>
+        <button type="button" class="btn" id="btn-relayout">Re-layout</button>
+        <button type="button" class="btn" id="btn-reset">Reset</button>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="toggle-labels" checked>
+        <span>Always show labels</span>
+      </label>
+    </section>
+
+    <section class="panel-section">
+      <h2><span id="legend-title">Groups</span></h2>
+      <div class="legend" id="legend"></div>
+    </section>
+
+    <section class="panel-section">
+      <h2>Symbol kinds</h2>
+      <div class="chip-list" id="node-kind-filters"></div>
+    </section>
+
+    <section class="panel-section">
+      <h2>Relationships</h2>
+      <div class="chip-list" id="edge-kind-filters"></div>
+    </section>
+
+    <section class="panel-section panel-legend">
+      <h2>How to read this</h2>
+      <ul class="hint-list">
+        <li>Each bubble is a <strong>file</strong>; size follows how connected it is.</li>
+        <li>Colour is its <strong>group</strong> — switch to Front / Back to colour by layer.</li>
+        <li><strong>Click</strong> to select — the view never moves.</li>
+        <li><strong>Double-click</strong> to expand a file's symbols, or a symbol's callers and callees.</li>
+        <li><strong>Drag</strong> a node to pin it where you drop it.</li>
+        <li>The map holds still once settled — only what you touch rearranges.</li>
+        <li>Dashed lines are <strong>synthesized</strong> edges (dynamic dispatch).</li>
+      </ul>
+    </section>
+  </aside>
+
+  <div class="canvas-wrap">
+    <canvas id="graph-canvas"></canvas>
+    <div class="canvas-status" id="canvas-status">Loading graph…</div>
+    <div class="canvas-tooltip" id="tooltip" hidden></div>
+  </div>
+
+  <aside class="panel panel-right">
+    <div class="details-empty" id="details-empty">
+      <p>Nothing selected.</p>
+      <p class="dim">Click a file or symbol to inspect it.</p>
+    </div>
+    <div class="details-body" id="details-body" hidden></div>
+  </aside>
+</main>
+
+<script src="/app.js?t=__CODEGRAPH_TOKEN__"></script>
+</body>
+</html>
